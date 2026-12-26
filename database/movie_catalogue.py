@@ -192,9 +192,11 @@ async def publish_movie(file_id, file_name, file_size, caption=None):
                 "file_size": int(file_size or 0),
                 "title": title,
                 **grouping,
-                "poster_url": None,
                 "created_at": now,
                 "download_path": "/download/" + file_id,
+            },
+            "$setOnInsert": {
+                "poster_url": None,
                 "metadata_status": "pending",
                 "poster_review_id": None,
                 "poster_candidates": [],

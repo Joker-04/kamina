@@ -99,7 +99,7 @@ async def choose_poster_candidate(client, query):
         "genres": details.get("genres") or "",
         "plot": details.get("plot") or "",
         "poster_url": poster_url,
-        "imdb_id": details.get("imdb_id") or imdb_id,
+        "imdb_id": details.get("imdb_id") or candidate.get("imdb_id"),
         "rating": details.get("rating") or "",
         "languages": details.get("languages") or "",
         "imdb_url": source_url,
