@@ -33,6 +33,8 @@ def _catalogue_card(group_key, entries):
             "search_count": sum(int(x.get("search_count", 0) or 0) for x in entries),
             "view_count": sum(int(x.get("view_count", 0) or 0) for x in entries),
             "activity_score": sum(int(x.get("search_count", 0) or 0) * 2 + int(x.get("view_count", 0) or 0) for x in entries),
+            "genres": sorted({g.strip() for x in entries for g in str(x.get("genres") or "").split(",") if g.strip()}),
+            "languages": sorted({g.strip() for x in entries for g in str(x.get("languages") or "").split(",") if g.strip()}),
             "url": f"/title/{group_key}"}
 
 
@@ -56,7 +58,10 @@ async def movie_catalogue(request: web.Request):
             key = meta.get("catalogue_group_key") or ("file-" + item.file_id)
             groups.setdefault(key, []).append(info)
         cards = [_catalogue_card(key, values) for key, values in groups.items()]
-        # Count searches against matching grouped titles. Counts start after this feature is deployed.
+        # Search and catalogue filters are applied to grouped titles, never to Telegram file records.
+        genre = (request.query.get("genre") or "").strip()[:60]
+        language = (request.query.get("language") or "").strip()[:40]
+        kind = (request.query.get("type") or "").strip().lower()
         if query:
             matched_keys = {c["group_key"] for c in cards if query.casefold() in c["title"].casefold()}
             for key in matched_keys:
@@ -67,17 +72,32 @@ async def movie_catalogue(request: web.Request):
             for c in cards:
                 c["search_count"] += 1
                 c["activity_score"] += 2
+        if genre:
+            cards = [c for c in cards if any(genre.casefold() == g.casefold() for g in c.get("genres", []))]
+        if language:
+            cards = [c for c in cards if any(language.casefold() == g.casefold() for g in c.get("languages", []))]
+        if kind in ("movie", "series"):
+            cards = [c for c in cards if c.get("kind") == kind]
+
+        genres = sorted({g for c in cards for g in c.get("genres", [])}, key=str.casefold)
+        languages = sorted({g for c in cards for g in c.get("languages", [])}, key=str.casefold)
         total = len(cards)
-        # Media records are fetched newest-first, so retain that order for Latest Uploads.
         latest_cards = cards[:]
         most_searched = sorted(cards, key=lambda c: (c["search_count"], c["title"].casefold()), reverse=True)[:12]
         most_viewed = sorted(cards, key=lambda c: (c["view_count"], c["title"].casefold()), reverse=True)[:12]
         trending = sorted(cards, key=lambda c: (c["activity_score"], c["title"].casefold()), reverse=True)[:12]
+        page = max(1, min(int(request.query.get("page", "1") or 1), max(1, math.ceil(total / 48))))
+        pages = max(1, math.ceil(total / 48))
+        page_movies = cards[(page - 1) * 48:page * 48]
         with open("template/home.html", encoding="utf-8") as f:
             template = jinja2.Environment(autoescape=jinja2.select_autoescape(["html", "xml"])).from_string(f.read())
-        return web.Response(text=template.render(site_name="KAMINA", query=query, total=total, movies=cards[:120],
-                            latest_uploads=latest_cards[:12], most_searched=most_searched,
-                            most_viewed=most_viewed, trending=trending), content_type="text/html")
+        return web.Response(text=template.render(
+            site_name="KAMINA", query=query, total=total, movies=page_movies,
+            latest_uploads=latest_cards[:12], most_searched=most_searched,
+            most_viewed=most_viewed, trending=trending, genres=genres[:18],
+            languages=languages[:12], selected_genre=genre, selected_language=language,
+            selected_type=kind, page=page, pages=pages
+        ), content_type="text/html")
     except Exception:
         logging.exception("Unable to render grouped catalogue")
         raise web.HTTPInternalServerError(text="The movie catalogue is temporarily unavailable.")
@@ -117,7 +137,10 @@ async def catalogue_title_page(request: web.Request):
         with open("template/title.html", encoding="utf-8") as f:
             template = jinja2.Environment(autoescape=jinja2.select_autoescape(["html", "xml"])).from_string(f.read())
         return web.Response(text=template.render(title=card["title"], year=card["year"], poster_url=card["poster_url"],
-                            is_series=card["kind"] == "series", seasons=sorted(seasons.items()), files=entries),
+                            is_series=card["kind"] == "series", seasons=sorted(seasons.items()), files=entries,
+                            genres=", ".join(card.get("genres", [])), languages=", ".join(card.get("languages", [])),
+                            rating=next((m.get("rating") for m in metadata if m.get("rating")), ""),
+                            plot=next((m.get("plot") for m in metadata if m.get("plot")), "")),
                             content_type="text/html")
     except web.HTTPException:
         raise
