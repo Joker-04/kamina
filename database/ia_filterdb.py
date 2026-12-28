@@ -110,7 +110,7 @@ async def get_qualities(text, qualities: list):
 
 
 
-async def save_file(bot, media):
+async def save_file(bot, media, notify=True):
   """Save file in database"""
 
   # TODO: Find better way to get same file_id for same media to avoid duplicates
@@ -141,7 +141,7 @@ async def save_file(bot, media):
     else:
       logger.info(f'{getattr(media, "file_name", "NO_FILE")} is saved to database')
       # Send notification only if DEENDAYAL_MOVIE_UPDATE_NOTIFICATION is True
-      if DEENDAYAL_MOVIE_UPDATE_NOTIFICATION:
+      if notify and DEENDAYAL_MOVIE_UPDATE_NOTIFICATION:
         await send_msg(bot, file.file_name, file.caption)
       return True, 1
 
