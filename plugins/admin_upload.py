@@ -247,7 +247,7 @@ async def admin_upload_review_callback(bot, query):
     try:
         me = await bot.get_me()
         member = await bot.get_chat_member(channel, me.id)
-        if str(member.status).lower().endswith("left") or str(member.status).lower().endswith("banned"):
+        if str(member.status).lower().endswith(("left", "banned")):
             return await query.answer("Bot is not a member of MAIN_BROADCAST_CHANNEL.", show_alert=True)
     except Exception as exc:
         logger.exception("Broadcast channel access check failed")
@@ -259,21 +259,19 @@ async def admin_upload_review_callback(bot, query):
     if grouping.get("catalogue_type") == "series":
         title = grouping.get("group_title") or title
 
+    duplicate = await catalogue_collection.find_one({"file_id": item["file_id"]})
+    if duplicate:
+        return await query.answer("This exact Telegram file is already in the website catalogue.", show_alert=True)
+
     existing = await catalogue_collection.find_one({
         "catalogue_group_key": grouping["catalogue_group_key"],
         "poster_url": {"$nin": [None, ""]},
     })
-    duplicate = await catalogue_collection.find_one({"file_id": item["file_id"]})
-    if duplicate:
-        await query.answer("This exact Telegram file is already in the website catalogue.", show_alert=True)
-        return
-
-    # Preserve the first approved poster and metadata for every quality/episode in the group.
     metadata = {
-        "title": candidate.get("title") or title,
-        "year": candidate.get("year") or grouping.get("catalogue_year"),
-        "genres": candidate.get("genres") or "",
-        "plot": candidate.get("plot") or "",
+        "title": (existing or {}).get("title") or candidate.get("title") or title,
+        "year": (existing or {}).get("year") or candidate.get("year") or grouping.get("catalogue_year"),
+        "genres": (existing or {}).get("genres") or candidate.get("genres") or "",
+        "plot": (existing or {}).get("plot") or candidate.get("plot") or "",
         "poster_url": (existing or {}).get("poster_url") or candidate.get("poster_url"),
         "imdb_id": (existing or {}).get("imdb_id") or candidate.get("imdb_id"),
         "rating": (existing or {}).get("rating") or candidate.get("rating"),
@@ -300,29 +298,26 @@ async def admin_upload_review_callback(bot, query):
         upsert=True,
     )
 
-    channel = _channel_id()
-    if channel is None:
-        await query.answer("Saved to the website, but MAIN_BROADCAST_CHANNEL is not configured.", show_alert=True)
-    else:
-        slug = re.sub(r"\s+", "-", title.strip())
+    slug = re.sub(r"\\s+", "-", title.strip())
     bot_link = f"https://t.me/{temp.U_NAME}?start=getfile-{slug}"
-        caption = (
-            f"<b>{metadata['title']} ({metadata.get('year') or 'N/A'})</b>\n\n"
-            f"🎬 {grouping.get('catalogue_type', 'movie').title()}\n"
-            f"🎞 Quality: {quality}\n"
-            f"💾 Size: {round(item['file_size'] / (1024 * 1024))} MB\n"
-            f"🔊 Audio: {metadata.get('languages') or 'Not listed'}\n"
-            f"⭐ Rating: {metadata.get('rating') or 'N/A'}"
-        )
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("Get Files", url=bot_link)]])
-        try:
-            if metadata.get("poster_url"):
-                await bot.send_photo(channel, metadata["poster_url"], caption=caption, reply_markup=keyboard)
-            else:
-                await bot.send_message(channel, caption, reply_markup=keyboard)
-        except Exception:
-            logger.exception("Catalogue saved but broadcast failed")
-            await query.message.reply_text("Saved to the website, but broadcast failed. Check MAIN_BROADCAST_CHANNEL permissions.")
+    caption = (
+        f"<b>{metadata['title']} ({metadata.get('year') or 'N/A'})</b>\\n\\n"
+        f"🎬 {grouping.get('catalogue_type', 'movie').title()}\\n"
+        f"🎞 Quality: {quality}\\n"
+        f"💾 Size: {round(item['file_size'] / (1024 * 1024))} MB\\n"
+        f"🔊 Audio: {metadata.get('languages') or 'Not listed'}\\n"
+        f"⭐ Rating: {metadata.get('rating') or 'N/A'}"
+    )
+    keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("Get Files", url=bot_link)]])
+    try:
+        if metadata.get("poster_url"):
+            await bot.send_photo(channel, metadata["poster_url"], caption=caption, reply_markup=keyboard)
+        else:
+            await bot.send_message(channel, caption, reply_markup=keyboard)
+    except Exception:
+        logger.exception("Catalogue saved but broadcast failed")
+        await query.message.reply_text("Website entry was saved, but broadcast failed. Check the bot's posting permission.")
+
     files[index]["review_status"] = "accepted"
     await batches.update_one({"_id": admin_id}, {"$set": {"files": files}})
     await query.message.delete()
