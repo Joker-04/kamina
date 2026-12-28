@@ -327,14 +327,42 @@ async def _prepare_review_candidates(bot, admin_id):
         if item.get("review_status") or item.get("candidates") is not None:
             continue
         title = clean_movie_title(item.get("file_name"), item.get("caption"))
+        grouping = extract_catalogue_info(item.get("file_name"), title)
+        if grouping.get("catalogue_type") == "series":
+            title = grouping.get("group_title") or title
+        candidates = []
         try:
+            # Reuse an already-approved poster/metadata record for another quality
+            # of the same movie or series before asking IMDb for another match.
+            existing = await catalogue_collection.find_one({
+                "catalogue_group_key": grouping["catalogue_group_key"],
+                "poster_url": {"$nin": [None, ""]},
+            })
+            if existing:
+                candidates.append({
+                    "title": existing.get("title") or title,
+                    "year": existing.get("year") or existing.get("catalogue_year"),
+                    "kind": existing.get("catalogue_type") or grouping.get("catalogue_type"),
+                    "poster_url": existing.get("poster_url"),
+                    "genres": existing.get("genres") or "",
+                    "plot": existing.get("plot") or "",
+                    "rating": existing.get("rating") or "",
+                    "languages": existing.get("languages") or "",
+                    "imdb_id": existing.get("imdb_id"),
+                    "url": existing.get("imdb_url") or "",
+                    "provider": "Existing KAMINA catalogue",
+                })
             details = await get_movie_details(title, False, item.get("file_name"))
-            candidates = _candidate_list(details)
+            for candidate in _candidate_list(details):
+                if not any(
+                    candidate.get("imdb_id") and candidate.get("imdb_id") == saved.get("imdb_id")
+                    for saved in candidates
+                ):
+                    candidates.append(candidate)
         except Exception:
             logger.exception("Metadata lookup failed for admin upload %s", item.get("file_name"))
-            candidates = []
         files[index]["title"] = title
-        files[index]["candidates"] = candidates
+        files[index]["candidates"] = candidates[:8]
     await batches.update_one({"_id": admin_id}, {"$set": {"files": files}})
 
 
