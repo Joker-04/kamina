@@ -52,6 +52,18 @@ async def movie_catalogue(request: web.Request):
     """Show one catalogue card per movie or series grouping."""
     query = (request.query.get("q") or "").strip()[:100]
     try:
+        visitor_key = hmac.new(
+            os.getenv("KAMINA_ADMIN_KEY", "kamina").encode("utf-8"),
+            (request.remote or "unknown").encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        await site_visitors.update_one(
+            {"_id": visitor_key},
+            {"$set": {"last_seen": datetime.now(timezone.utc)},
+             "$setOnInsert": {"first_seen": datetime.now(timezone.utc)},
+             "$inc": {"visits": 1}},
+            upsert=True,
+        )
         cursor = Media.find({})
         cursor.sort("$natural", -1)
         cursor.limit(3000)
@@ -201,6 +213,7 @@ async def browser_download(request: web.Request):
 
 
 download_events = media_db["kamina_download_events"]
+site_visitors = media_db["kamina_site_visitors"]
 
 
 def _admin_authorized(request):
@@ -256,6 +269,20 @@ async def _admin_snapshot():
         {"$group": {"_id": "$file_id", "downloads": {"$sum": 1}, "last_download": {"$max": "$created_at"}}},
         {"$sort": {"downloads": -1}}, {"$limit": 10},
     ]).to_list(length=10)
+    top_searches = await catalogue_collection.aggregate([
+        {"$group": {"_id": "$catalogue_group_key", "searches": {"$sum": {"$ifNull": ["$search_count", 0]}},
+                    "title": {"$first": {"$ifNull": ["$group_title", "$title"]}}}},
+        {"$sort": {"searches": -1}}, {"$limit": 10},
+    ]).to_list(length=10)
+    top_views = await catalogue_collection.aggregate([
+        {"$group": {"_id": "$catalogue_group_key", "views": {"$sum": {"$ifNull": ["$view_count", 0]}},
+                    "title": {"$first": {"$ifNull": ["$group_title", "$title"]}}}},
+        {"$sort": {"views": -1}}, {"$limit": 10},
+    ]).to_list(length=10)
+    visitor_stats = await site_visitors.aggregate([
+        {"$group": {"_id": None, "unique": {"$sum": 1}, "visits": {"$sum": "$visits"}}}
+    ]).to_list(length=1)
+    visitor_stats = visitor_stats[0] if visitor_stats else {}
     top_ids = [item["_id"] for item in top_downloads if item.get("_id")]
     metadata = await catalogue_collection.find({"file_id": {"$in": top_ids}}).to_list(length=100) if top_ids else []
     meta_by_id = {item.get("file_id"): item for item in metadata}
@@ -268,7 +295,9 @@ async def _admin_snapshot():
         "groups": len([key for key in group_keys if key]), "downloads": download_count,
         "searches": int(totals.get("searches", 0) or 0), "views": int(totals.get("views", 0) or 0),
         "users": users, "chats": chats, "db_size_mb": round(db_size / (1024 * 1024), 2),
-        "top_downloads": top_downloads, "recent_downloads": recent,
+        "top_downloads": top_downloads, "top_searches": top_searches, "top_views": top_views,
+        "unique_visitors": int(visitor_stats.get("unique", 0) or 0),
+        "site_visits": int(visitor_stats.get("visits", 0) or 0), "recent_downloads": recent,
     }
 
 
@@ -281,7 +310,7 @@ async def admin_dashboard(request: web.Request):
         stats = await _admin_snapshot()
         with open("template/admin_dashboard.html", encoding="utf-8") as file:
             template = jinja2.Environment(autoescape=jinja2.select_autoescape(["html", "xml"])).from_string(file.read())
-        return web.Response(text=template.render(stats=stats, csrf_token=_admin_csrf_token()),
+        return web.Response(text=template.render(stats=stats, csrf_token=_admin_csrf_token(), request_query_deleted=request.query.get("deleted") == "1"),
                             content_type="text/html", headers={"Cache-Control": "no-store"})
     except Exception:
         logging.exception("Unable to render KAMINA admin dashboard")
@@ -294,7 +323,7 @@ async def admin_export(request: web.Request):
     if not authorized:
         return _admin_denied(reason)
     kind = request.match_info["kind"]
-    collections = {"media": media_db[COLLECTION_NAME], "catalogue": catalogue_collection, "downloads": download_events}
+    collections = {"media": media_db[COLLECTION_NAME], "catalogue": catalogue_collection, "downloads": download_events, "visitors": site_visitors}
     if kind not in collections:
         raise web.HTTPNotFound(text="Unknown export type.")
     rows = await collections[kind].find({}).to_list(length=100000)
