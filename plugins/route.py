@@ -354,6 +354,7 @@ async def admin_delete_data(request: web.Request):
             media_db[COLLECTION_NAME].delete_many({}),
             catalogue_collection.delete_many({}),
             download_events.delete_many({}),
+            site_visitors.delete_many({}),
         )
         raise web.HTTPSeeOther(location="/admin?deleted=1")
     except web.HTTPException:
