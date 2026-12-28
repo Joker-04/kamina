@@ -129,6 +129,17 @@ restart - ʀᴇꜱᴛᴀʀᴛ ᴛʜᴇ ʙᴏᴛ...
 
 
 
+
+## KAMINA website admin dashboard
+
+Set a strong, unique `KAMINA_ADMIN_KEY` environment variable in Koyeb. The dashboard uses HTTP Basic Authentication with username `admin` and that key as the password. Open `/admin` on the website after deployment.
+
+The dashboard includes media/catalogue/group counts, search and title-view totals, tracked downloads, website visitor counts, bot users/groups, MongoDB data size, top searched/viewed/downloaded titles, recent downloads, and CSV exports.
+
+Download tracking and website visitor analytics begin after this feature is deployed; historical downloads and visits are not reconstructed.
+
+The danger-zone action requires the exact phrase `DELETE KAMINA DATA`. It deletes documents only from the configured `COLLECTION_NAME` media index, the `kamina_movies` catalogue, and the dashboard's download and visitor analytics collections. It does not remove Telegram storage-channel messages or bot users, groups, premium records, or settings.
+
 ## Admin quality upload review
 
 Configure `FILE_STORE_CHANNEL` with a private Telegram channel ID where the bot is an administrator. Also set `MAIN_BROADCAST_CHANNEL` to the channel where approved upload posts should be published; the bot needs permission to post there.
