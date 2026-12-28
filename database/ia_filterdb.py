@@ -110,40 +110,49 @@ async def get_qualities(text, qualities: list):
 
 
 
-async def save_file(bot, media, notify=True):
-  """Save file in database"""
+async def save_file(bot, media, notify=True, file_type=None):
+  """Save a Pyrogram media object in the database.
 
-  # TODO: Find better way to get same file_id for same media to avoid duplicates
+  Pyrogram media-specific objects (Video, Document, Audio, Animation) do not
+  expose a shared file_type attribute. Use the message media kind when supplied,
+  otherwise infer it from the concrete Pyrogram media class.
+  """
   file_id, file_ref = unpack_new_file_id(media.file_id)
-  file_name = re.sub(r"(_|\-|\.|\+)", " ", str(media.file_name))
+  media_kind = file_type or media.__class__.__name__.lower()
+  if media_kind not in ("video", "document", "audio", "animation"):
+    media_kind = "document"
+
+  raw_name = getattr(media, "file_name", None) or f"{media_kind}_{file_id}"
+  file_name = re.sub(r"(_|\\-|\\.|\\+)", " ", str(raw_name))
+  file_size = int(getattr(media, "file_size", 0) or 0)
+  mime_type = getattr(media, "mime_type", None)
+  caption_value = getattr(media, "caption", None)
+  caption = getattr(caption_value, "html", caption_value) if caption_value else None
+
   try:
     file = Media(
       file_id=file_id,
       file_ref=file_ref,
       file_name=file_name,
-      file_size=media.file_size,
-      file_type=media.file_type,
-      mime_type=media.mime_type,
-      caption=getattr(media.caption, "html", media.caption) if media.caption else None,
+      file_size=file_size,
+      file_type=media_kind,
+      mime_type=mime_type,
+      caption=caption,
     )
   except ValidationError:
     logger.exception('Error occurred while saving file in database')
     return False, 2
-  else:
-    try:
-      await file.commit()
-    except DuplicateKeyError:   
-      logger.warning(
-        f'{getattr(media, "file_name", "NO_FILE")} is already saved in database'
-      )
 
-      return False, 0
-    else:
-      logger.info(f'{getattr(media, "file_name", "NO_FILE")} is saved to database')
-      # Send notification only if DEENDAYAL_MOVIE_UPDATE_NOTIFICATION is True
-      if notify and DEENDAYAL_MOVIE_UPDATE_NOTIFICATION:
-        await send_msg(bot, file.file_name, file.caption)
-      return True, 1
+  try:
+    await file.commit()
+  except DuplicateKeyError:
+    logger.warning("%s is already saved in database", raw_name)
+    return False, 0
+  else:
+    logger.info("%s is saved to database", raw_name)
+    if notify and DEENDAYAL_MOVIE_UPDATE_NOTIFICATION:
+      await send_msg(bot, file.file_name, file.caption)
+    return True, 1
 
 
 
