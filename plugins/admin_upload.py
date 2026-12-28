@@ -156,9 +156,20 @@ async def cancel_admin_upload(bot, message):
 
 @Client.on_message(filters.private & filters.user(ADMINS) & filters.media)
 async def collect_admin_media(bot, message):
-    batch = await batches.find_one({"_id": message.from_user.id, "status": "collecting"})
-    if not batch:
-        return
+    batch = await batches.find_one({"_id": message.from_user.id})
+    if not batch or batch.get("status") not in ("collecting",):
+        # A direct admin upload starts a one-title batch automatically.
+        await batches.update_one(
+            {"_id": message.from_user.id},
+            {"$set": {
+                "status": "collecting",
+                "files": [],
+                "review_index": 0,
+                "created_at": datetime.now(timezone.utc),
+            }},
+            upsert=True,
+        )
+        batch = await batches.find_one({"_id": message.from_user.id, "status": "collecting"})
     if not FILE_STORE_CHANNEL:
         return await message.reply_text("FILE_STORE_CHANNEL is not configured.")
     kind, original_media = _file_from_message(message)
