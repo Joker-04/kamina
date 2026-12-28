@@ -321,13 +321,16 @@ async def admin_upload_review_callback(bot, query):
     )
     keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("Get Files", url=bot_link)]])
     try:
-        if metadata.get("poster_url"):
-            await bot.send_photo(channel, metadata["poster_url"], caption=caption, reply_markup=keyboard)
-        else:
-            await bot.send_message(channel, caption, reply_markup=keyboard)
+        await bot.copy_message(
+            chat_id=channel,
+            from_chat_id=item["stored_chat_id"],
+            message_id=item["stored_message_id"],
+            caption=caption,
+            reply_markup=keyboard,
+        )
     except Exception:
         logger.exception("Catalogue saved but broadcast failed")
-        await query.message.reply_text("Website entry was saved, but broadcast failed. Check the bot's posting permission.")
+        await query.message.reply_text("Website entry was saved, but forwarding to the main channel failed. Check the bot's posting permission.")
 
     files[index]["review_status"] = "accepted"
     await batches.update_one({"_id": admin_id}, {"$set": {"files": files}})
