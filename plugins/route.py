@@ -5,6 +5,13 @@ import logging
 import secrets
 import time
 import mimetypes
+import os
+import io
+import csv
+import base64
+import hmac
+import hashlib
+from datetime import datetime, timezone
 from urllib.parse import quote_plus
 from aiohttp.http_exceptions import BadStatusLine
 from lazybot import multi_clients, work_loads, LazyPrincessBot
@@ -15,8 +22,9 @@ from util.time_format import get_readable_time
 from util.render_template import render_page
 from util.file_properties import get_hash, get_name
 from info import *
-from database.ia_filterdb import Media
+from database.ia_filterdb import Media, db as media_db
 from database.movie_catalogue import catalogue_collection
+from database.users_chats_db import db as users_db
 from utils import temp
 from util.human_readable import humanbytes
 import jinja2
@@ -44,6 +52,18 @@ async def movie_catalogue(request: web.Request):
     """Show one catalogue card per movie or series grouping."""
     query = (request.query.get("q") or "").strip()[:100]
     try:
+        visitor_key = hmac.new(
+            os.getenv("KAMINA_ADMIN_KEY", "kamina").encode("utf-8"),
+            (request.remote or "unknown").encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        await site_visitors.update_one(
+            {"_id": visitor_key},
+            {"$set": {"last_seen": datetime.now(timezone.utc)},
+             "$setOnInsert": {"first_seen": datetime.now(timezone.utc)},
+             "$inc": {"visits": 1}},
+            upsert=True,
+        )
         cursor = Media.find({})
         cursor.sort("$natural", -1)
         cursor.limit(3000)
@@ -173,6 +193,14 @@ async def browser_download(request: web.Request):
         download_url = (
             f"{URL}{log_message.id}/{quote_plus(filename)}?hash={file_hash}"
         )
+        try:
+            await download_events.insert_one({
+                "file_id": record.file_id,
+                "file_name": filename,
+                "created_at": datetime.now(timezone.utc),
+            })
+        except Exception:
+            logging.exception("Could not record download analytics; continuing download")
         raise web.HTTPFound(location=download_url)
     except web.HTTPException:
         raise
@@ -181,6 +209,159 @@ async def browser_download(request: web.Request):
         raise web.HTTPInternalServerError(
             text="Unable to prepare this download. Please try again."
         )
+
+
+
+download_events = media_db["kamina_download_events"]
+site_visitors = media_db["kamina_site_visitors"]
+
+
+def _admin_authorized(request):
+    secret = os.getenv("KAMINA_ADMIN_KEY", "")
+    if not secret:
+        return False, "missing"
+    header = request.headers.get("Authorization", "")
+    if not header.startswith("Basic "):
+        return False, "unauthorized"
+    try:
+        decoded = base64.b64decode(header.split(" ", 1)[1]).decode("utf-8")
+        username, password = decoded.split(":", 1)
+    except Exception:
+        return False, "unauthorized"
+    valid = username == "admin" and hmac.compare_digest(password, secret)
+    return valid, "ok" if valid else "unauthorized"
+
+
+def _admin_denied(reason):
+    if reason == "missing":
+        return web.Response(text="Admin dashboard is disabled. Set KAMINA_ADMIN_KEY in your hosting environment.", status=503)
+    return web.Response(text="Admin login required.", status=401,
+                        headers={"WWW-Authenticate": 'Basic realm="KAMINA Admin", charset="UTF-8"'})
+
+
+def _admin_csrf_token():
+    secret = os.getenv("KAMINA_ADMIN_KEY", "").encode("utf-8")
+    return hmac.new(secret, b"kamina-admin-delete-csrf", hashlib.sha256).hexdigest()
+
+
+async def _admin_snapshot():
+    media_collection = media_db[COLLECTION_NAME]
+    import asyncio
+    media_count, catalogue_count, download_count = await asyncio.gather(
+        media_collection.count_documents({}),
+        catalogue_collection.count_documents({}),
+        download_events.count_documents({}),
+    )
+    group_keys = await catalogue_collection.distinct("catalogue_group_key")
+    totals = await catalogue_collection.aggregate([
+        {"$group": {"_id": None, "searches": {"$sum": {"$ifNull": ["$search_count", 0]}},
+                    "views": {"$sum": {"$ifNull": ["$view_count", 0]}}}}
+    ]).to_list(length=1)
+    totals = totals[0] if totals else {}
+    try:
+        users, chats, db_size = await asyncio.gather(
+            users_db.total_users_count(), users_db.total_chat_count(), users_db.get_db_size()
+        )
+    except Exception:
+        logging.exception("Unable to load bot database metrics")
+        users, chats, db_size = 0, 0, 0
+    top_downloads = await download_events.aggregate([
+        {"$group": {"_id": "$file_id", "downloads": {"$sum": 1}, "last_download": {"$max": "$created_at"}}},
+        {"$sort": {"downloads": -1}}, {"$limit": 10},
+    ]).to_list(length=10)
+    top_searches = await catalogue_collection.aggregate([
+        {"$group": {"_id": "$catalogue_group_key", "searches": {"$sum": {"$ifNull": ["$search_count", 0]}},
+                    "title": {"$first": {"$ifNull": ["$group_title", "$title"]}}}},
+        {"$sort": {"searches": -1}}, {"$limit": 10},
+    ]).to_list(length=10)
+    top_views = await catalogue_collection.aggregate([
+        {"$group": {"_id": "$catalogue_group_key", "views": {"$sum": {"$ifNull": ["$view_count", 0]}},
+                    "title": {"$first": {"$ifNull": ["$group_title", "$title"]}}}},
+        {"$sort": {"views": -1}}, {"$limit": 10},
+    ]).to_list(length=10)
+    visitor_stats = await site_visitors.aggregate([
+        {"$group": {"_id": None, "unique": {"$sum": 1}, "visits": {"$sum": "$visits"}}}
+    ]).to_list(length=1)
+    visitor_stats = visitor_stats[0] if visitor_stats else {}
+    top_ids = [item["_id"] for item in top_downloads if item.get("_id")]
+    metadata = await catalogue_collection.find({"file_id": {"$in": top_ids}}).to_list(length=100) if top_ids else []
+    meta_by_id = {item.get("file_id"): item for item in metadata}
+    for item in top_downloads:
+        meta = meta_by_id.get(item.get("_id"), {})
+        item["title"] = meta.get("title") or meta.get("group_title") or meta.get("file_name") or item.get("_id")
+    recent = await download_events.find({}).sort("created_at", -1).limit(12).to_list(length=12)
+    return {
+        "media_count": media_count, "catalogue_count": catalogue_count,
+        "groups": len([key for key in group_keys if key]), "downloads": download_count,
+        "searches": int(totals.get("searches", 0) or 0), "views": int(totals.get("views", 0) or 0),
+        "users": users, "chats": chats, "db_size_mb": round(db_size / (1024 * 1024), 2),
+        "top_downloads": top_downloads, "top_searches": top_searches, "top_views": top_views,
+        "unique_visitors": int(visitor_stats.get("unique", 0) or 0),
+        "site_visits": int(visitor_stats.get("visits", 0) or 0), "recent_downloads": recent,
+    }
+
+
+@routes.get("/admin", allow_head=True)
+async def admin_dashboard(request: web.Request):
+    authorized, reason = _admin_authorized(request)
+    if not authorized:
+        return _admin_denied(reason)
+    try:
+        stats = await _admin_snapshot()
+        with open("template/admin_dashboard.html", encoding="utf-8") as file:
+            template = jinja2.Environment(autoescape=jinja2.select_autoescape(["html", "xml"])).from_string(file.read())
+        return web.Response(text=template.render(stats=stats, csrf_token=_admin_csrf_token(), request_query_deleted=request.query.get("deleted") == "1"),
+                            content_type="text/html", headers={"Cache-Control": "no-store"})
+    except Exception:
+        logging.exception("Unable to render KAMINA admin dashboard")
+        raise web.HTTPInternalServerError(text="Admin dashboard is temporarily unavailable.")
+
+
+@routes.get("/admin/export/{kind}")
+async def admin_export(request: web.Request):
+    authorized, reason = _admin_authorized(request)
+    if not authorized:
+        return _admin_denied(reason)
+    kind = request.match_info["kind"]
+    collections = {"media": media_db[COLLECTION_NAME], "catalogue": catalogue_collection, "downloads": download_events, "visitors": site_visitors}
+    if kind not in collections:
+        raise web.HTTPNotFound(text="Unknown export type.")
+    rows = await collections[kind].find({}).to_list(length=100000)
+    output = io.StringIO()
+    fields = sorted({str(key) for row in rows for key in row.keys()}) or ["_id"]
+    writer = csv.DictWriter(output, fieldnames=fields, extrasaction="ignore")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({key: str(value) if value is not None else "" for key, value in row.items()})
+    filename = f"kamina_{kind}_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.csv"
+    return web.Response(body=output.getvalue().encode("utf-8-sig"), content_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"})
+
+
+@routes.post("/admin/delete-data")
+async def admin_delete_data(request: web.Request):
+    authorized, reason = _admin_authorized(request)
+    if not authorized:
+        return _admin_denied(reason)
+    form = await request.post()
+    if not hmac.compare_digest(str(form.get("csrf_token", "")), _admin_csrf_token()):
+        raise web.HTTPForbidden(text="Invalid security token. Reload the dashboard and try again.")
+    if str(form.get("confirm", "")).strip() != "DELETE KAMINA DATA":
+        raise web.HTTPBadRequest(text="Confirmation phrase did not match. No data was deleted.")
+    try:
+        import asyncio
+        await asyncio.gather(
+            media_db[COLLECTION_NAME].delete_many({}),
+            catalogue_collection.delete_many({}),
+            download_events.delete_many({}),
+            site_visitors.delete_many({}),
+        )
+        raise web.HTTPSeeOther(location="/admin?deleted=1")
+    except web.HTTPException:
+        raise
+    except Exception:
+        logging.exception("KAMINA data cleanup failed")
+        raise web.HTTPInternalServerError(text="Cleanup failed. Check server logs.")
 
 
 @routes.get(r"/watch/{path:\S+}", allow_head=True)

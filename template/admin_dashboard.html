@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>KAMINA Admin Dashboard</title>
+<style>
+:root{color-scheme:dark;--bg:#0b0d12;--panel:#141923;--line:#293243;--muted:#9ba8ba;--text:#f4f6fb;--gold:#eab54b;--red:#ef6262}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 Inter,system-ui,Arial}a{color:var(--gold);text-decoration:none}.wrap{max-width:1180px;width:94%;margin:auto}.top{border-bottom:1px solid var(--line);background:#10151e}.nav{height:68px;display:flex;justify-content:space-between;align-items:center}.brand{font-size:22px;font-weight:950;letter-spacing:2px}.brand span{color:var(--gold)}.muted{color:var(--muted)}h1{font-size:clamp(26px,4vw,38px);margin:28px 0 4px}.sub{color:var(--muted);margin:0 0 24px}.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}.card{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:18px;min-width:0}.metric-label{color:var(--muted);font-size:13px}.metric{font-size:29px;font-weight:850;margin-top:5px;overflow-wrap:anywhere}.section{margin:28px 0}.section h2{font-size:19px;margin:0 0 13px}.actions{display:flex;gap:10px;flex-wrap:wrap}.btn{display:inline-block;border:1px solid var(--line);border-radius:8px;padding:10px 14px;background:#202a39;color:var(--text);font-weight:750}.btn:hover{border-color:var(--gold)}table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:12px 10px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-weight:650}.empty{padding:20px;color:var(--muted)}.danger{border-color:#653535;background:#211719}.danger h2{color:#ff8888}.danger p{color:#c5a6a6}.danger input{display:block;width:min(100%,420px);margin:10px 0;padding:12px;border-radius:8px;border:1px solid #694343;background:#100e10;color:white;font:inherit}.delete{background:#a52c36;color:white;border:0;cursor:pointer}.notice{border:1px solid #38664a;background:#13251b;color:#b7f0c8;border-radius:9px;padding:12px;margin:16px 0}@media(max-width:850px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:480px){.grid{gap:9px}.card{padding:13px}.metric{font-size:24px}table{font-size:12px}th,td{padding:9px 6px}}
+</style></head>
+<body><header class="top"><div class="wrap nav"><a class="brand" href="/">KAMINA<span>.</span> <small style="font-size:12px;color:#9ba8ba">ADMIN</small></a><a href="/">Open website ↗</a></div></header>
+<main class="wrap">
+<h1>Admin dashboard</h1><p class="sub">Catalogue, usage and download analytics</p>
+{% if request_query_deleted %}<div class="notice">KAMINA media, catalogue and download analytics data were deleted.</div>{% endif %}
+<section class="grid">
+<div class="card"><div class="metric-label">Stored Telegram media records</div><div class="metric">{{ "{:,}".format(stats.media_count) }}</div></div>
+<div class="card"><div class="metric-label">Catalogue entries</div><div class="metric">{{ "{:,}".format(stats.catalogue_count) }}</div></div>
+<div class="card"><div class="metric-label">Movie / series groups</div><div class="metric">{{ "{:,}".format(stats.groups) }}</div></div>
+<div class="card"><div class="metric-label">Tracked downloads</div><div class="metric">{{ "{:,}".format(stats.downloads) }}</div></div>
+<div class="card"><div class="metric-label">Searches</div><div class="metric">{{ "{:,}".format(stats.searches) }}</div></div>
+<div class="card"><div class="metric-label">Title page views</div><div class="metric">{{ "{:,}".format(stats.views) }}</div></div>
+<div class="card"><div class="metric-label">Unique website visitors</div><div class="metric">{{ "{:,}".format(stats.unique_visitors) }}</div></div>
+<div class="card"><div class="metric-label">Website visits</div><div class="metric">{{ "{:,}".format(stats.site_visits) }}</div></div>
+<div class="card"><div class="metric-label">Bot users</div><div class="metric">{{ "{:,}".format(stats.users) }}</div></div>
+<div class="card"><div class="metric-label">Bot groups</div><div class="metric">{{ "{:,}".format(stats.chats) }}</div></div>
+<div class="card"><div class="metric-label">MongoDB database size</div><div class="metric">{{ stats.db_size_mb }} MB</div></div>
+</section>
+<section class="section"><h2>Download reports</h2><div class="actions">
+<a class="btn" href="/admin/export/media">Download media CSV</a><a class="btn" href="/admin/export/catalogue">Download catalogue CSV</a><a class="btn" href="/admin/export/downloads">Download download log CSV</a><a class="btn" href="/admin/export/visitors">Download visitor CSV</a>
+</div><p class="muted">CSV exports are generated when requested. Download tracking starts after this dashboard feature is deployed.</p></section>
+<section class="section card"><h2>Most searched titles</h2>
+{% if stats.top_searches %}<div style="overflow-x:auto"><table><thead><tr><th>Title</th><th>Searches</th></tr></thead><tbody>{% for item in stats.top_searches %}<tr><td>{{ item.title or "Untitled" }}</td><td>{{ item.searches }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty">No search analytics yet.</div>{% endif %}
+</section>
+<section class="section card"><h2>Most viewed titles</h2>
+{% if stats.top_views %}<div style="overflow-x:auto"><table><thead><tr><th>Title</th><th>Views</th></tr></thead><tbody>{% for item in stats.top_views %}<tr><td>{{ item.title or "Untitled" }}</td><td>{{ item.views }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty">No title view analytics yet.</div>{% endif %}
+</section>
+<section class="section card"><h2>Most downloaded files</h2>
+{% if stats.top_downloads %}<div style="overflow-x:auto"><table><thead><tr><th>Title</th><th>Downloads</th><th>Last download</th></tr></thead><tbody>{% for item in stats.top_downloads %}<tr><td>{{ item.title }}</td><td>{{ item.downloads }}</td><td>{{ item.last_download or "—" }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty">No tracked downloads yet.</div>{% endif %}
+</section>
+<section class="section card"><h2>Recent downloads</h2>
+{% if stats.recent_downloads %}<div style="overflow-x:auto"><table><thead><tr><th>File name</th><th>File ID</th><th>Time</th></tr></thead><tbody>{% for item in stats.recent_downloads %}<tr><td>{{ item.file_name or "—" }}</td><td>{{ item.file_id or "—" }}</td><td>{{ item.created_at or "—" }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty">No download events recorded yet.</div>{% endif %}
+</section>
+<section class="section card danger"><h2>Danger zone — Delete KAMINA data</h2>
+<p>This permanently deletes all documents from the configured Telegram media index collection, the KAMINA movie catalogue, and KAMINA download analytics. It does not delete the Telegram storage-channel messages, bot users, groups, premium records, settings, or other MongoDB collections.</p>
+<form method="post" action="/admin/delete-data" onsubmit="return confirm('This cannot be undone. Delete all KAMINA media, catalogue and analytics records?')">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<label for="confirm">Type <strong>DELETE KAMINA DATA</strong> to confirm</label>
+<input id="confirm" name="confirm" autocomplete="off" required placeholder="DELETE KAMINA DATA">
+<button class="btn delete" type="submit">Delete KAMINA data</button>
+</form></section>
+<footer class="section muted">KAMINA Admin · Keep this page private. Change KAMINA_ADMIN_KEY if access is suspected.</footer>
+</main></body></html>
