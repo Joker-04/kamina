@@ -141,7 +141,10 @@ def _search_imdb_sync(query, file=None):
             rejected.append((candidate_title, raw_kind, "title score"))
             continue
         # A supplied year is a hard filter, not just a small ranking bonus.
-        if year and candidate_year != year:
+        # A missing year in IMDb's search result is not proof of a mismatch.
+        # Keep exact-title results with an unknown year for manual admin review,
+        # but continue rejecting a known, conflicting release year.
+        if year and candidate_year and candidate_year != year:
             rejected.append((candidate_title, raw_kind, "year"))
             continue
         ranked.append((score, item))
@@ -188,6 +191,11 @@ def _search_imdb_sync(query, file=None):
             return exact_year[0]
         if len(exact_year) > 1:
             return {"needs_review": True, "candidates": exact_year, "search_title": title}
+        # IMDb sometimes omits the year on an otherwise exact title result.
+        # Do not auto-accept it; show it to the admin for a manual decision.
+        unknown_year = [candidate for candidate in exact if not candidate.get("year")]
+        if unknown_year:
+            return {"needs_review": True, "candidates": unknown_year, "search_title": title}
         # Never silently choose a different release year.
         return None
 
