@@ -194,6 +194,13 @@ async def collect_admin_media(bot, message):
     try:
         saved, status = await save_file(bot, media)
         canonical_id, _ = unpack_new_file_id(media.file_id)
+        if not saved and status == 0:
+            return await message.reply_text(
+                "Duplicate file detected: this exact Telegram file is already stored. "
+                "I did not add it again to this upload batch."
+            )
+        if not saved:
+            return await message.reply_text("Telegram stored the file, but it could not be added to the media database.")
     except Exception as exc:
         logger.exception("Could not index stored admin upload")
         return await message.reply_text(f"File is in the storage channel, but database indexing failed: {exc}")
