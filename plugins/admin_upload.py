@@ -241,6 +241,18 @@ async def admin_upload_review_callback(bot, query):
     if action != "done" or candidate_index >= len(candidates):
         return await query.answer("No candidate selected.", show_alert=True)
 
+    channel = _channel_id()
+    if channel is None:
+        return await query.answer("Set MAIN_BROADCAST_CHANNEL in Koyeb before approving uploads.", show_alert=True)
+    try:
+        me = await bot.get_me()
+        member = await bot.get_chat_member(channel, me.id)
+        if str(member.status).lower().endswith("left") or str(member.status).lower().endswith("banned"):
+            return await query.answer("Bot is not a member of MAIN_BROADCAST_CHANNEL.", show_alert=True)
+    except Exception as exc:
+        logger.exception("Broadcast channel access check failed")
+        return await query.answer(f"Cannot access broadcast channel: {str(exc)[:150]}", show_alert=True)
+
     candidate = candidates[candidate_index]
     grouping = extract_catalogue_info(item.get("file_name"), item.get("title"))
     title = clean_movie_title(item.get("file_name"), item.get("caption"))
@@ -293,7 +305,7 @@ async def admin_upload_review_callback(bot, query):
         await query.answer("Saved to the website, but MAIN_BROADCAST_CHANNEL is not configured.", show_alert=True)
     else:
         slug = re.sub(r"\s+", "-", title.strip())
-        bot_link = f"https://t.me/{temp.U_NAME}?start=getfile-{slug}"
+    bot_link = f"https://t.me/{temp.U_NAME}?start=getfile-{slug}"
         caption = (
             f"<b>{metadata['title']} ({metadata.get('year') or 'N/A'})</b>\n\n"
             f"🎬 {grouping.get('catalogue_type', 'movie').title()}\n"
