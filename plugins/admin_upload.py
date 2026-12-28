@@ -1,0 +1,354 @@
+import logging
+import os
+import re
+import secrets
+from datetime import datetime, timezone
+
+from pyrogram import Client, filters
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+from info import ADMINS, FILE_STORE_CHANNEL
+from database.ia_filterdb import db, save_file, unpack_new_file_id
+from database.Imdbposter import get_movie_details
+from database.movie_catalogue import catalogue_collection, clean_movie_title, extract_catalogue_info
+from utils import temp
+
+logger = logging.getLogger(__name__)
+batches = db["kamina_admin_upload_batches"]
+
+
+def _file_from_message(message):
+    for kind in ("video", "document", "audio", "animation"):
+        value = getattr(message, kind, None)
+        if value:
+            return kind, value
+    return None, None
+
+
+def _channel_id():
+    value = os.getenv("MAIN_BROADCAST_CHANNEL", "").strip()
+    if not value:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return value
+
+
+def _quality(file_name):
+    match = re.search(r"(?i)\b(2160p|1440p|1080p|720p|480p|360p|4k|8k)\b", file_name or "")
+    return match.group(1).upper() if match else "File"
+
+
+def _candidate_list(details):
+    if not details:
+        return []
+    raw = details.get("candidates") if details.get("needs_review") else [details]
+    result = []
+    for item in raw or []:
+        if not isinstance(item, dict) or not item.get("title"):
+            continue
+        result.append({
+            "title": item.get("title"),
+            "year": item.get("year"),
+            "kind": item.get("kind") or "movie",
+            "poster_url": item.get("poster_url"),
+            "genres": item.get("genres") or "",
+            "plot": item.get("plot") or "",
+            "rating": item.get("rating") or "",
+            "languages": item.get("languages") or "",
+            "imdb_id": item.get("imdb_id"),
+            "url": item.get("url") or "",
+            "provider": item.get("provider") or "IMDb",
+        })
+    return result[:8]
+
+
+def _candidate_text(item, file_item, position, total):
+    title = item.get("title") or file_item.get("title")
+    year = item.get("year") or "Unknown"
+    return (
+        f"<b>Review upload ({position + 1}/{total})</b>\n\n"
+        f"<b>Match:</b> {title} ({year})\n"
+        f"<b>Type:</b> {item.get('kind') or 'Unknown'}\n"
+        f"<b>File:</b> {file_item.get('file_name')}\n"
+        f"<b>Quality:</b> {_quality(file_item.get('file_name'))}\n"
+        f"<b>Size:</b> {round((file_item.get('file_size') or 0) / (1024 * 1024))} MB\n"
+        f"<b>Audio:</b> {item.get('languages') or 'Not available'}\n"
+        f"<b>Genre:</b> {item.get('genres') or 'Not available'}\n"
+        f"<b>Rating:</b> {item.get('rating') or 'Not available'}\n\n"
+        f"<b>Description:</b> {(item.get('plot') or 'Not available')[:700]}"
+    )
+
+
+async def _show_candidate(bot, admin_id, batch, index, candidate_index, reply_to=None):
+    files = batch.get("files", [])
+    if index >= len(files):
+        await bot.send_message(admin_id, "Batch review completed. Accepted files have been added and broadcast.")
+        await batches.update_one({"_id": admin_id}, {"$set": {"status": "completed"}})
+        return
+    item = files[index]
+    candidates = item.get("candidates", [])
+    if not candidates:
+        text = (
+            f"<b>No reliable IMDb match found.</b>\n\n"
+            f"File: {item.get('file_name')}\n"
+            "You can cancel this file. It remains in the Telegram storage channel but is not listed on the website."
+        )
+        keyboard = [[InlineKeyboardButton("Cancel", callback_data=f"ku|cancel|{admin_id}|{index}|0")]]
+    else:
+        candidate_index = min(candidate_index, len(candidates) - 1)
+        item["candidate_index"] = candidate_index
+        await batches.update_one({"_id": admin_id}, {"$set": {"files": files, "review_index": index}})
+        candidate = candidates[candidate_index]
+        text = _candidate_text(candidate, item, index, len(files))
+        keyboard = [[
+            InlineKeyboardButton("Done & Broadcast", callback_data=f"ku|done|{admin_id}|{index}|{candidate_index}")
+        ], [
+            InlineKeyboardButton("No – Next Match", callback_data=f"ku|next|{admin_id}|{index}|{candidate_index}")
+        ], [
+            InlineKeyboardButton("Cancel", callback_data=f"ku|cancel|{admin_id}|{index}|{candidate_index}")
+        ]]
+    markup = InlineKeyboardMarkup(keyboard)
+    poster = candidates[candidate_index].get("poster_url") if candidates else None
+    try:
+        if poster:
+            await bot.send_photo(admin_id, poster, caption=text, reply_markup=markup)
+        else:
+            await bot.send_message(admin_id, text, reply_markup=markup)
+    except Exception:
+        logger.exception("Could not display upload match")
+        await bot.send_message(admin_id, text, reply_markup=markup, disable_web_page_preview=True)
+
+
+async def _start_review(bot, admin_id):
+    batch = await batches.find_one({"_id": admin_id})
+    if not batch or not batch.get("files"):
+        return await bot.send_message(admin_id, "No files collected. Send /addfiles first.")
+    await batches.update_one({"_id": admin_id}, {"$set": {"status": "reviewing", "review_index": 0}})
+    batch = await batches.find_one({"_id": admin_id})
+    await _show_candidate(bot, admin_id, batch, 0, 0)
+
+
+@Client.on_message(filters.private & filters.user(ADMINS) & filters.command("addfiles"))
+async def start_admin_upload(bot, message):
+    await batches.update_one(
+        {"_id": message.from_user.id},
+        {"$set": {"status": "collecting", "files": [], "review_index": 0, "created_at": datetime.now(timezone.utc)}},
+        upsert=True,
+    )
+    await message.reply_text(
+        "Send the quality versions of one movie or episode here.\n"
+        "Each file is copied to the Telegram storage channel. When finished, send /finish."
+    )
+
+
+@Client.on_message(filters.private & filters.user(ADMINS) & filters.command("finish"))
+async def finish_admin_upload(bot, message):
+    await _start_review(bot, message.from_user.id)
+
+
+@Client.on_message(filters.private & filters.user(ADMINS) & filters.command("cancelbatch"))
+async def cancel_admin_upload(bot, message):
+    await batches.update_one({"_id": message.from_user.id}, {"$set": {"status": "cancelled"}})
+    await message.reply_text("Batch review cancelled. Files already copied to the storage channel are retained there.")
+
+
+@Client.on_message(filters.private & filters.user(ADMINS) & filters.media)
+async def collect_admin_media(bot, message):
+    batch = await batches.find_one({"_id": message.from_user.id, "status": "collecting"})
+    if not batch:
+        return
+    if not FILE_STORE_CHANNEL:
+        return await message.reply_text("FILE_STORE_CHANNEL is not configured.")
+    kind, original_media = _file_from_message(message)
+    if not original_media:
+        return await message.reply_text("Supported files: video, document, and audio.")
+    try:
+        stored = await bot.copy_message(
+            chat_id=FILE_STORE_CHANNEL[0],
+            from_chat_id=message.chat.id,
+            message_id=message.id,
+        )
+    except Exception as exc:
+        logger.exception("Could not copy admin upload into Telegram storage channel")
+        return await message.reply_text(
+            "Storage failed. Check that the bot is an administrator in FILE_STORE_CHANNEL "
+            f"and that the channel ID is correct.\n\nTelegram error: {exc}"
+        )
+    stored_kind, media = _file_from_message(stored)
+    if not media:
+        return await message.reply_text("Telegram copied the message, but its media could not be read.")
+    file_name = getattr(media, "file_name", None) or f"{kind}_{stored.id}"
+    try:
+        saved, status = await save_file(bot, media)
+        canonical_id, _ = unpack_new_file_id(media.file_id)
+    except Exception as exc:
+        logger.exception("Could not index stored admin upload")
+        return await message.reply_text(f"File is in the storage channel, but database indexing failed: {exc}")
+    item = {
+        "stored_message_id": stored.id,
+        "stored_chat_id": FILE_STORE_CHANNEL[0],
+        "file_id": canonical_id,
+        "file_name": file_name,
+        "file_size": int(getattr(media, "file_size", 0) or 0),
+        "file_type": stored_kind,
+        "caption": getattr(stored.caption, "html", stored.caption) if stored.caption else "",
+        "storage_saved": bool(saved or status == 0),
+    }
+    await batches.update_one({"_id": message.from_user.id}, {"$push": {"files": item}})
+    total = len(batch.get("files", [])) + 1
+    await message.reply_text(
+        f"Saved to Telegram storage. Batch files: {total}.\n"
+        "Send the next quality version, or /finish when ready."
+    )
+
+
+@Client.on_callback_query(filters.regex(r"^ku\|"))
+async def admin_upload_review_callback(bot, query):
+    try:
+        _, action, admin_raw, index_raw, candidate_raw = query.data.split("|")
+        admin_id, index, candidate_index = int(admin_raw), int(index_raw), int(candidate_raw)
+    except Exception:
+        return await query.answer("Invalid review action.", show_alert=True)
+    if not query.from_user or query.from_user.id != admin_id or admin_id not in ADMINS:
+        return await query.answer("Only the uploading admin can use these buttons.", show_alert=True)
+    batch = await batches.find_one({"_id": admin_id})
+    if not batch or batch.get("status") != "reviewing":
+        return await query.answer("This batch is no longer active.", show_alert=True)
+    files = batch.get("files", [])
+    if index >= len(files):
+        return await query.answer("Upload item not found.", show_alert=True)
+    item = files[index]
+    candidates = item.get("candidates", [])
+
+    if action == "next":
+        next_index = candidate_index + 1
+        if next_index >= len(candidates):
+            await query.answer("No more matches. You can cancel this file.", show_alert=True)
+            return
+        await query.message.delete()
+        await _show_candidate(bot, admin_id, batch, index, next_index)
+        return await query.answer("Showing next match.")
+
+    if action == "cancel":
+        files[index]["review_status"] = "cancelled"
+        await batches.update_one({"_id": admin_id}, {"$set": {"files": files}})
+        await query.message.delete()
+        await query.answer("File skipped.")
+        return await _show_candidate(bot, admin_id, await batches.find_one({"_id": admin_id}), index + 1, 0)
+
+    if action != "done" or candidate_index >= len(candidates):
+        return await query.answer("No candidate selected.", show_alert=True)
+
+    candidate = candidates[candidate_index]
+    grouping = extract_catalogue_info(item.get("file_name"), item.get("title"))
+    title = clean_movie_title(item.get("file_name"), item.get("caption"))
+    if grouping.get("catalogue_type") == "series":
+        title = grouping.get("group_title") or title
+
+    existing = await catalogue_collection.find_one({
+        "catalogue_group_key": grouping["catalogue_group_key"],
+        "poster_url": {"$nin": [None, ""]},
+    })
+    duplicate = await catalogue_collection.find_one({"file_id": item["file_id"]})
+    if duplicate:
+        await query.answer("This exact Telegram file is already in the website catalogue.", show_alert=True)
+        return
+
+    # Preserve the first approved poster and metadata for every quality/episode in the group.
+    metadata = {
+        "title": candidate.get("title") or title,
+        "year": candidate.get("year") or grouping.get("catalogue_year"),
+        "genres": candidate.get("genres") or "",
+        "plot": candidate.get("plot") or "",
+        "poster_url": (existing or {}).get("poster_url") or candidate.get("poster_url"),
+        "imdb_id": (existing or {}).get("imdb_id") or candidate.get("imdb_id"),
+        "rating": (existing or {}).get("rating") or candidate.get("rating"),
+        "languages": (existing or {}).get("languages") or candidate.get("languages") or "",
+        "imdb_url": (existing or {}).get("imdb_url") or candidate.get("url") or "",
+        "metadata_source": (existing or {}).get("metadata_source") or candidate.get("provider") or "IMDb",
+        "metadata_status": "ready" if ((existing or {}).get("poster_url") or candidate.get("poster_url")) else "no_poster",
+        "metadata_updated_at": datetime.now(timezone.utc),
+    }
+    quality = _quality(item.get("file_name"))
+    await catalogue_collection.update_one(
+        {"file_id": item["file_id"]},
+        {"$setOnInsert": {
+            "file_id": item["file_id"],
+            "file_name": item["file_name"],
+            "file_size": item["file_size"],
+            "title": title,
+            **grouping,
+            "quality_label": quality,
+            "created_at": datetime.now(timezone.utc),
+            "download_path": "/download/" + item["file_id"],
+            **metadata,
+        }},
+        upsert=True,
+    )
+
+    channel = _channel_id()
+    if channel is None:
+        await query.answer("Saved to the website, but MAIN_BROADCAST_CHANNEL is not configured.", show_alert=True)
+    else:
+        slug = re.sub(r"\s+", "-", title.strip())
+        bot_link = f"https://t.me/{temp.U_NAME}?start=getfile-{slug}"
+        caption = (
+            f"<b>{metadata['title']} ({metadata.get('year') or 'N/A'})</b>\n\n"
+            f"🎬 {grouping.get('catalogue_type', 'movie').title()}\n"
+            f"🎞 Quality: {quality}\n"
+            f"💾 Size: {round(item['file_size'] / (1024 * 1024))} MB\n"
+            f"🔊 Audio: {metadata.get('languages') or 'Not listed'}\n"
+            f"⭐ Rating: {metadata.get('rating') or 'N/A'}"
+        )
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("Get Files", url=bot_link)]])
+        try:
+            if metadata.get("poster_url"):
+                await bot.send_photo(channel, metadata["poster_url"], caption=caption, reply_markup=keyboard)
+            else:
+                await bot.send_message(channel, caption, reply_markup=keyboard)
+        except Exception:
+            logger.exception("Catalogue saved but broadcast failed")
+            await query.message.reply_text("Saved to the website, but broadcast failed. Check MAIN_BROADCAST_CHANNEL permissions.")
+    files[index]["review_status"] = "accepted"
+    await batches.update_one({"_id": admin_id}, {"$set": {"files": files}})
+    await query.message.delete()
+    await query.answer("Accepted and saved.")
+    await _show_candidate(bot, admin_id, await batches.find_one({"_id": admin_id}), index + 1, 0)
+
+
+async def _prepare_review_candidates(bot, admin_id):
+    batch = await batches.find_one({"_id": admin_id})
+    if not batch:
+        return
+    files = batch.get("files", [])
+    for index, item in enumerate(files):
+        if item.get("review_status") or item.get("candidates") is not None:
+            continue
+        title = clean_movie_title(item.get("file_name"), item.get("caption"))
+        try:
+            details = await get_movie_details(title, False, item.get("file_name"))
+            candidates = _candidate_list(details)
+        except Exception:
+            logger.exception("Metadata lookup failed for admin upload %s", item.get("file_name"))
+            candidates = []
+        files[index]["title"] = title
+        files[index]["candidates"] = candidates
+    await batches.update_one({"_id": admin_id}, {"$set": {"files": files}})
+
+
+# Resolve metadata before presenting the first item. This wrapper replaces the
+# lightweight command handler so uploads are not exposed before admin approval.
+_original_start_review = _start_review
+
+
+async def _start_review(bot, admin_id):
+    batch = await batches.find_one({"_id": admin_id})
+    if not batch or not batch.get("files"):
+        return await bot.send_message(admin_id, "No files collected. Send /addfiles first.")
+    await bot.send_message(admin_id, "Checking existing catalogue entries and searching IMDb. Please wait...")
+    await _prepare_review_candidates(bot, admin_id)
+    await batches.update_one({"_id": admin_id}, {"$set": {"status": "reviewing", "review_index": 0}})
+    batch = await batches.find_one({"_id": admin_id})
+    await _show_candidate(bot, admin_id, batch, 0, 0)
