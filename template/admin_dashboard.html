@@ -25,7 +25,7 @@
 <div class="card"><div class="metric-label">MongoDB database size</div><div class="metric">{{ stats.db_size_mb }} MB</div></div>
 </section>
 <section class="section"><h2>Download reports</h2><div class="actions">
-<a class="btn" href="/admin/export/media">Download media CSV</a><a class="btn" href="/admin/export/catalogue">Download catalogue CSV</a><a class="btn" href="/admin/export/downloads">Download download log CSV</a>
+<a class="btn" href="/admin/export/media">Download media CSV</a><a class="btn" href="/admin/export/catalogue">Download catalogue CSV</a><a class="btn" href="/admin/export/downloads">Download download log CSV</a><a class="btn" href="/admin/export/visitors">Download visitor CSV</a>
 </div><p class="muted">CSV exports are generated when requested. Download tracking starts after this dashboard feature is deployed.</p></section>
 <section class="section card"><h2>Most searched titles</h2>
 {% if stats.top_searches %}<div style="overflow-x:auto"><table><thead><tr><th>Title</th><th>Searches</th></tr></thead><tbody>{% for item in stats.top_searches %}<tr><td>{{ item.title or "Untitled" }}</td><td>{{ item.searches }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty">No search analytics yet.</div>{% endif %}
