@@ -128,6 +128,18 @@ restart - ʀᴇꜱᴛᴀʀᴛ ᴛʜᴇ ʙᴏᴛ...
 
 
 
+
+## Admin quality upload review
+
+Configure `FILE_STORE_CHANNEL` with a private Telegram channel ID where the bot is an administrator. Also set `MAIN_BROADCAST_CHANNEL` to the channel where approved upload posts should be published; the bot needs permission to post there.
+
+In the bot's private chat:
+- `/addfiles` — start a batch for one movie or one episode, then send its different quality/size versions.
+- `/finish` — search for matching IMDb/catalogue records and review the candidates.
+- `/cancelbatch` — cancel the current review batch. Files already copied to Telegram storage remain there.
+
+For each file, approve the displayed match with **Done & Broadcast**, use **No – Next Match** to inspect another candidate, or choose **Cancel** to skip it. An unmatched title offers an IMDb retry. Exact duplicate Telegram files are rejected. The feature stores the original media in Telegram and adds approved files to the existing KAMINA download catalogue; it does not change the browser download route.
+
 ## Disclaimer
 
 This repository is provided for educational purposes only. It is not intended for personal or commercial gain. Use of this repository and the code within is at your own risk. The authors and contributors are not responsible for any misuse or damage caused by the use of this project.
