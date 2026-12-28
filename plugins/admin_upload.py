@@ -194,7 +194,7 @@ async def collect_admin_media(bot, message):
         return await message.reply_text("Telegram copied the message, but its media could not be read.")
     file_name = getattr(media, "file_name", None) or f"{kind}_{stored.id}"
     try:
-        saved, status = await save_file(bot, media, notify=False)
+        saved, status = await save_file(bot, media, notify=False, file_type=stored_kind)
         canonical_id, _ = unpack_new_file_id(media.file_id)
         if not saved and status == 0:
             return await message.reply_text(
