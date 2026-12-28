@@ -110,41 +110,50 @@ async def get_qualities(text, qualities: list):
 
 
 
-async def save_file(bot, media, notify=True):
-  """Save file in database"""
+async def save_file(bot, media, notify=True, file_type=None):
+  """Save a Pyrogram media object in the database.
 
-  # TODO: Find better way to get same file_id for same media to avoid duplicates
+  Pyrogram media classes such as Video do not expose a common file_type
+  attribute. Callers can pass the message media kind explicitly; older
+  callers that set media.file_type continue to work.
+  """
   file_id, file_ref = unpack_new_file_id(media.file_id)
-  file_name = re.sub(r"(_|\-|\.|\+)", " ", str(media.file_name))
+  media_kind = file_type or getattr(media, "file_type", None) or media.__class__.__name__.lower()
+  if media_kind not in ("video", "document", "audio", "animation"):
+    media_kind = "document"
+  raw_name = getattr(media, "file_name", None) or f"{media_kind}_{file_id}"
+  file_name = re.sub(r"(_|\-|\.\+)", " ", str(raw_name))
+  file_size = int(getattr(media, "file_size", 0) or 0)
+  mime_type = getattr(media, "mime_type", None)
+  caption_value = getattr(media, "caption", None)
+  caption = getattr(caption_value, "html", caption_value) if caption_value else None
+
   try:
     file = Media(
       file_id=file_id,
       file_ref=file_ref,
       file_name=file_name,
-      file_size=media.file_size,
-      file_type=media.file_type,
-      mime_type=media.mime_type,
-      caption=getattr(media.caption, "html", media.caption) if media.caption else None,
+      file_size=file_size,
+      file_type=media_kind,
+      mime_type=mime_type,
+      caption=caption,
     )
   except ValidationError:
     logger.exception('Error occurred while saving file in database')
     return False, 2
+
+  try:
+    await file.commit()
+  except DuplicateKeyError:
+    logger.warning(
+      f'{getattr(media, "file_name", "NO_FILE")} is already saved in database'
+    )
+    return False, 0
   else:
-    try:
-      await file.commit()
-    except DuplicateKeyError:   
-      logger.warning(
-        f'{getattr(media, "file_name", "NO_FILE")} is already saved in database'
-      )
-
-      return False, 0
-    else:
-      logger.info(f'{getattr(media, "file_name", "NO_FILE")} is saved to database')
-      # Send notification only if DEENDAYAL_MOVIE_UPDATE_NOTIFICATION is True
-      if notify and DEENDAYAL_MOVIE_UPDATE_NOTIFICATION:
-        await send_msg(bot, file.file_name, file.caption)
-      return True, 1
-
+    logger.info(f'{getattr(media, "file_name", "NO_FILE")} is saved to database')
+    if notify and DEENDAYAL_MOVIE_UPDATE_NOTIFICATION:
+      await send_msg(bot, file.file_name, file.caption)
+    return True, 1
 
 
 async def get_search_results(chat_id, query, file_type=None, max_results=10, offset=0, filter=False):
