@@ -93,9 +93,11 @@ async def _show_candidate(bot, admin_id, batch, index, candidate_index, reply_to
         text = (
             f"<b>No reliable IMDb match found.</b>\n\n"
             f"File: {item.get('file_name')}\n"
-            "You can cancel this file. It remains in the Telegram storage channel but is not listed on the website."
+            "Retry the search after checking the filename, or cancel this file. "
+            "It remains in Telegram storage but is not listed on the website."
         )
-        keyboard = [[InlineKeyboardButton("Cancel", callback_data=f"ku|cancel|{admin_id}|{index}|0")]]
+        keyboard = [[InlineKeyboardButton("Retry IMDb Search", callback_data=f"ku|retry|{admin_id}|{index}|0")],
+                    [InlineKeyboardButton("Cancel", callback_data=f"ku|cancel|{admin_id}|{index}|0")]]
     else:
         candidate_index = min(candidate_index, len(candidates) - 1)
         item["candidate_index"] = candidate_index
@@ -192,7 +194,7 @@ async def collect_admin_media(bot, message):
         return await message.reply_text("Telegram copied the message, but its media could not be read.")
     file_name = getattr(media, "file_name", None) or f"{kind}_{stored.id}"
     try:
-        saved, status = await save_file(bot, media)
+        saved, status = await save_file(bot, media, notify=False)
         canonical_id, _ = unpack_new_file_id(media.file_id)
         if not saved and status == 0:
             return await message.reply_text(
@@ -239,6 +241,16 @@ async def admin_upload_review_callback(bot, query):
         return await query.answer("Upload item not found.", show_alert=True)
     item = files[index]
     candidates = item.get("candidates", [])
+
+    if action == "retry":
+        item.pop("candidates", None)
+        files[index] = item
+        await batches.update_one({"_id": admin_id}, {"$set": {"files": files}})
+        await query.message.delete()
+        await _prepare_review_candidates(bot, admin_id)
+        refreshed = await batches.find_one({"_id": admin_id})
+        await _show_candidate(bot, admin_id, refreshed, index, 0)
+        return await query.answer("IMDb search repeated.")
 
     if action == "next":
         next_index = candidate_index + 1
