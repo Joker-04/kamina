@@ -91,12 +91,12 @@ async def _show_candidate(bot, admin_id, batch, index, candidate_index, reply_to
     candidates = item.get("candidates", [])
     if not candidates:
         text = (
-            f"<b>No reliable IMDb match found.</b>\n\n"
+            f"<b>No reliable metadata match found.</b>\n\n"
             f"File: {item.get('file_name')}\n"
             "Retry the search after checking the filename, or cancel this file. "
             "It remains in Telegram storage but is not listed on the website."
         )
-        keyboard = [[InlineKeyboardButton("Retry IMDb Search", callback_data=f"ku|retry|{admin_id}|{index}|0")],
+        keyboard = [[InlineKeyboardButton("Retry All Providers", callback_data=f"ku|retry|{admin_id}|{index}|0")],
                     [InlineKeyboardButton("Cancel", callback_data=f"ku|cancel|{admin_id}|{index}|0")]]
     else:
         candidate_index = min(candidate_index, len(candidates) - 1)
@@ -250,7 +250,7 @@ async def admin_upload_review_callback(bot, query):
         await _prepare_review_candidates(bot, admin_id)
         refreshed = await batches.find_one({"_id": admin_id})
         await _show_candidate(bot, admin_id, refreshed, index, 0)
-        return await query.answer("IMDb search repeated.")
+        return await query.answer("Metadata provider search repeated.")
 
     if action == "next":
         next_index = candidate_index + 1
@@ -415,7 +415,7 @@ async def _start_review(bot, admin_id):
     batch = await batches.find_one({"_id": admin_id})
     if not batch or not batch.get("files"):
         return await bot.send_message(admin_id, "No files collected. Send /addfiles first.")
-    await bot.send_message(admin_id, "Checking existing catalogue entries and searching IMDb. Please wait...")
+    await bot.send_message(admin_id, "Checking existing catalogue entries and searching metadata providers one by one. Please wait...")
     await _prepare_review_candidates(bot, admin_id)
     await batches.update_one({"_id": admin_id}, {"$set": {"status": "reviewing", "review_index": 0}})
     batch = await batches.find_one({"_id": admin_id})
