@@ -43,6 +43,9 @@ def _infer_media_type(query, file=None):
 
 def _normalise_title(value):
     value = str(value or "").lower()
+    # Treat possessive apostrophes as the same spelling as the common
+    # filename form without punctuation: "Tourist's Guide" == "Tourists Guide".
+    value = re.sub(r"['’]s\b", "s", value)
     value = re.sub(r"[^a-z0-9]+", " ", value)
     return re.sub(r"\s+", " ", value).strip()
 
