@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import re
@@ -5,6 +6,7 @@ import secrets
 from datetime import datetime, timezone
 
 from pyrogram import Client, filters
+from pyrogram.errors import FloodWait
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from info import ADMINS, FILE_STORE_CHANNEL
@@ -15,6 +17,28 @@ from utils import temp
 
 logger = logging.getLogger(__name__)
 batches = db["kamina_admin_upload_batches"]
+# Serialize storage-channel sends so concurrent incoming media handlers do not
+# all hit Telegram's media-send limit at the same time.
+_storage_send_lock = asyncio.Lock()
+
+
+async def _copy_to_storage_with_floodwait(bot, *, chat_id, from_chat_id, message_id):
+    async with _storage_send_lock:
+        while True:
+            try:
+                return await bot.copy_message(
+                    chat_id=chat_id,
+                    from_chat_id=from_chat_id,
+                    message_id=message_id,
+                )
+            except FloodWait as exc:
+                wait_seconds = max(1, int(getattr(exc, "value", 1))) + 1
+                logger.warning(
+                    "Telegram storage FloodWait: waiting %s seconds before retrying message %s",
+                    wait_seconds,
+                    message_id,
+                )
+                await asyncio.sleep(wait_seconds)
 
 
 def _file_from_message(message):
@@ -178,7 +202,8 @@ async def collect_admin_media(bot, message):
     if not original_media:
         return await message.reply_text("Supported files: video, document, and audio.")
     try:
-        stored = await bot.copy_message(
+        stored = await _copy_to_storage_with_floodwait(
+            bot,
             chat_id=FILE_STORE_CHANNEL[0],
             from_chat_id=message.chat.id,
             message_id=message.id,
