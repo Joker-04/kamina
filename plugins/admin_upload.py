@@ -59,6 +59,47 @@ def _channel_id():
         return value
 
 
+async def _publish_channel_announcement(bot, channel_id, poster_url, caption, keyboard):
+    """Publish the catalogue card without depending on the storage-channel peer.
+
+    This follows TSS's channel flow: try a thumbnail announcement first, then
+    fall back to a text post. The website catalogue already owns the file
+    reference, so the storage message itself does not need to be copied.
+    """
+    if poster_url:
+        try:
+            sent = await bot.send_photo(
+                chat_id=channel_id,
+                photo=poster_url,
+                caption=caption,
+                reply_markup=keyboard,
+            )
+            logger.info(
+                "Broadcast published with poster: destination_id=%s message_id=%s",
+                channel_id,
+                getattr(sent, "id", None),
+            )
+            return sent
+        except Exception:
+            logger.exception(
+                "Broadcast poster upload failed; trying text fallback: destination_id=%s",
+                channel_id,
+            )
+
+    sent = await bot.send_message(
+        chat_id=channel_id,
+        text=caption,
+        reply_markup=keyboard,
+        disable_web_page_preview=True,
+    )
+    logger.info(
+        "Broadcast published as text: destination_id=%s message_id=%s",
+        channel_id,
+        getattr(sent, "id", None),
+    )
+    return sent
+
+
 def _quality(file_name):
     match = re.search(r"(?i)\b(2160p|1440p|1080p|720p|480p|360p|4k|8k)\b", file_name or "")
     return match.group(1).upper() if match else "File"
@@ -399,23 +440,16 @@ async def admin_upload_review_callback(bot, query):
     )
     keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("Get Files", url=bot_link)]])
     try:
-        # Resolve the storage source as well as the public destination. A
-        # PEER_ID_INVALID can originate from either side of copy_message.
-        stored_chat = await bot.get_chat(int(item["stored_chat_id"]))
-        stored_chat_id = int(stored_chat.id)
-        logger.info(
-            "Broadcast copy peers: source_id=%s source_title=%s destination_id=%s message_id=%s",
-            stored_chat_id,
-            getattr(stored_chat, "title", None),
+        # The public announcement only needs the poster and catalogue link.
+        # Avoid copy_message here: it requires Pyrogram to resolve BOTH the
+        # destination and the private storage peer, which caused PEER_ID_INVALID
+        # even after the public channel username was resolved successfully.
+        await _publish_channel_announcement(
+            bot,
             channel_id,
-            item["stored_message_id"],
-        )
-        await bot.copy_message(
-            chat_id=channel_id,
-            from_chat_id=stored_chat_id,
-            message_id=item["stored_message_id"],
-            caption=caption,
-            reply_markup=keyboard,
+            metadata.get("poster_url"),
+            caption,
+            keyboard,
         )
     except Exception as exc:
         logger.exception("Catalogue saved but broadcast failed")
