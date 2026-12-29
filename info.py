@@ -17,6 +17,9 @@ API_ID = int(environ.get('API_ID', '26206749'))
 API_HASH = environ.get('API_HASH', '752db80f668272cbd097e1ec90b98c79')
 BOT_TOKEN = environ.get('BOT_TOKEN', "")
 
+# Metadata providers. TMDB is optional; add TMDB_API_KEY in Koyeb to enable it.
+TMDB_API_KEY = environ.get('TMDB_API_KEY', '').strip()
+
 # Bot settings
 CACHE_TIME = int(environ.get('CACHE_TIME', 300))
 USE_CAPTION_FILTER = bool(environ.get('USE_CAPTION_FILTER', True))

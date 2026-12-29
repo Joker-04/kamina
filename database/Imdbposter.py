@@ -8,7 +8,7 @@ import aiohttp
 from PIL import Image
 from imdb import Cinemagoer
 
-from info import DEENDAYAL_IMAGE_FETCH
+from info import DEENDAYAL_IMAGE_FETCH, TMDB_API_KEY
 
 logger = logging.getLogger(__name__)
 ia = Cinemagoer()
@@ -211,6 +211,66 @@ def _search_imdb_sync(query, file=None):
     }
 
 
+
+async def _search_tmdb(query, file=None):
+    """Search TMDB when TMDB_API_KEY is configured."""
+    from info import TMDB_API_KEY
+
+    if not TMDB_API_KEY:
+        logger.debug("TMDB search skipped: TMDB_API_KEY is not configured")
+        return None
+
+    title, year = _split_title_year(query, file)
+    if not title:
+        return None
+    media_type = _infer_media_type(query, file)
+    endpoint = "tv" if media_type == "tv" else "movie"
+    url = f"https://api.themoviedb.org/3/search/{endpoint}"
+    params = {"api_key": TMDB_API_KEY, "query": title, "include_adult": "false"}
+    if year:
+        params["first_air_date_year" if endpoint == "tv" else "year"] = year
+
+    timeout = aiohttp.ClientTimeout(total=15)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.get(url, params=params) as response:
+            if response.status != 200:
+                logger.warning("TMDB search returned HTTP %s for %r", response.status, title)
+                return None
+            payload = await response.json()
+
+    found = []
+    for item in payload.get("results") or []:
+        name = item.get("name") if endpoint == "tv" else item.get("title")
+        score = _title_match_score(title, name)
+        date = item.get("first_air_date") if endpoint == "tv" else item.get("release_date")
+        item_year = str(date or "")[:4]
+        if score < 0.90 or _normalise_title(name) != _normalise_title(title):
+            continue
+        if year and item_year and item_year != str(year):
+            continue
+        poster_path = item.get("poster_path")
+        tmdb_id = item.get("id")
+        found.append({
+            "title": name or title,
+            "year": int(item_year) if item_year.isdigit() else None,
+            "genres": "",
+            "plot": item.get("overview") or "",
+            "poster_url": f"https://image.tmdb.org/t/p/w780{poster_path}" if poster_path else None,
+            "rating": str(item.get("vote_average") or ""),
+            "languages": item.get("original_language") or "",
+            "url": f"https://www.themoviedb.org/{endpoint}/{tmdb_id}",
+            "kind": "tv series" if endpoint == "tv" else "movie",
+            "provider": "tmdb",
+            "provider_id": str(tmdb_id),
+            "imdb_id": item.get("imdb_id"),
+        })
+    if len(found) == 1:
+        return found[0]
+    if found:
+        return {"needs_review": True, "candidates": found, "search_title": title}
+    return None
+
+
 async def _search_tvmaze(query, file=None):
     title, year = _split_title_year(query, file)
     if not title:
@@ -250,6 +310,8 @@ async def _search_tvmaze(query, file=None):
     rating = (show.get("rating") or {}).get("average")
     return {
         "title": show.get("name") or title,
+        "provider": "tvmaze",
+        "provider_id": str(show.get("id") or ""),
         "year": int(premiered[:4]) if len(premiered) >= 4 and premiered[:4].isdigit() else None,
         "genres": list_to_str(show.get("genres") or []),
         "plot": summary[:800] + ("..." if len(summary) > 800 else ""),
@@ -266,7 +328,7 @@ async def _search_tvmaze(query, file=None):
 
 
 async def get_movie_details(query, id=False, file=None):
-    """Search all available providers concurrently; no category is required."""
+    """Try metadata providers sequentially, stopping at the first safe exact match."""
     if id:
         try:
             return await asyncio.to_thread(_get_imdb_by_id_sync, query)
@@ -278,59 +340,86 @@ async def get_movie_details(query, id=False, file=None):
     if not title:
         return None
 
-    results = await asyncio.gather(
-        asyncio.to_thread(_search_imdb_sync, title, file),
-        _search_tvmaze(title, file),
-        _search_anilist(title, year),
-        _search_jikan(title, year),
-        return_exceptions=True,
-    )
-    candidates = []
-    for result in results:
-        if isinstance(result, Exception):
-            logger.warning("Metadata provider failed for %r: %s", title, result)
+    providers = [
+        ("IMDb", lambda: asyncio.to_thread(_search_imdb_sync, title, file)),
+        ("TMDB", lambda: _search_tmdb(title, file)),
+        ("TVmaze", lambda: _search_tvmaze(title, file)),
+        ("AniList", lambda: _search_anilist(title, year)),
+        ("Jikan", lambda: _search_jikan(title, year)),
+    ]
+    review_candidates = []
+
+    for provider_name, search in providers:
+        try:
+            result = await search()
+        except Exception as exc:
+            logger.warning("%s metadata search failed for %r: %s", provider_name, title, exc)
             continue
+
         if not result:
+            logger.info("%s returned no match for %r; trying next provider", provider_name, title)
             continue
-        if isinstance(result, list):
-            candidates.extend(result)
-        elif result.get("needs_review"):
-            candidates.extend(result.get("candidates") or [])
+
+        if isinstance(result, dict) and result.get("needs_review"):
+            raw_candidates = result.get("candidates") or []
+        elif isinstance(result, list):
+            raw_candidates = result
         else:
-            candidates.append(result)
+            raw_candidates = [result]
 
-    ranked = []
-    for candidate in candidates:
-        score = _title_match_score(title, candidate.get("title"))
-        if score < (0.72 if len(title.split()) > 1 else 0.86):
-            continue
-        candidate_year = str(candidate.get("year") or "")
-        if year and candidate_year and candidate_year != str(year):
-            continue
-        candidate["match_score"] = round(score, 4)
-        candidate.setdefault("provider", "imdb" if candidate.get("imdb_id") else "tvmaze")
-        ranked.append(candidate)
+        safe_candidates = []
+        for candidate in raw_candidates:
+            if not isinstance(candidate, dict) or not candidate.get("title"):
+                continue
+            score = _title_match_score(title, candidate.get("title"))
+            candidate_year = str(candidate.get("year") or "")
+            if score < 0.90:
+                continue
+            if year and candidate_year and candidate_year != str(year):
+                continue
+            candidate.setdefault("provider", provider_name.lower())
+            candidate["match_score"] = round(score, 4)
+            safe_candidates.append(candidate)
 
-    # Deduplicate identical title/year results across providers.
+        exact = [
+            candidate for candidate in safe_candidates
+            if _normalise_title(candidate.get("title")) == _normalise_title(title)
+        ]
+        if len(exact) == 1:
+            selected = exact[0]
+            selected.pop("match_score", None)
+            logger.info("Metadata match for %r found through %s", title, provider_name)
+            return selected
+
+        if safe_candidates:
+            review_candidates.extend(safe_candidates)
+            logger.info(
+                "%s returned %s possible match(es) for %r; checking next provider",
+                provider_name, len(safe_candidates), title,
+            )
+
+    # Keep uncertain results for admin review rather than assigning a poster automatically.
     unique = {}
-    for candidate in ranked:
-        key = (_normalise_title(candidate.get("title")), str(candidate.get("year") or ""))
-        previous = unique.get(key)
-        if not previous or (bool(candidate.get("poster_url")), candidate["match_score"]) > (bool(previous.get("poster_url")), previous["match_score"]):
-            unique[key] = candidate
-    ranked = sorted(unique.values(), key=lambda x: (x["match_score"], bool(x.get("poster_url"))), reverse=True)
+    for candidate in review_candidates:
+        key = (
+            candidate.get("provider"),
+            str(candidate.get("provider_id") or candidate.get("imdb_id") or ""),
+            _normalise_title(candidate.get("title")),
+            str(candidate.get("year") or ""),
+        )
+        unique[key] = candidate
+    ranked = sorted(
+        unique.values(),
+        key=lambda item: (item.get("match_score", 0), bool(item.get("poster_url"))),
+        reverse=True,
+    )
+    if ranked:
+        for candidate in ranked:
+            candidate.pop("match_score", None)
+        return {"needs_review": True, "candidates": ranked[:8], "search_title": title}
 
-    if not ranked:
-        logger.info("No provider returned a plausible match for %r", title)
-        return None
-    exact = [x for x in ranked if _normalise_title(x.get("title")) == _normalise_title(title)]
-    if len(exact) == 1 and exact[0]["match_score"] >= 0.98:
-        selected = exact[0]
-        selected.pop("match_score", None)
-        return selected
-
-    # Ambiguous matches require a person to choose; do not guess a poster.
-    return {"needs_review": True, "candidates": ranked[:8], "search_title": title}
+    logger.info("No metadata provider returned a reliable match for %r", title)
+    return None
 
 
 async def _search_anilist(query, year=None):
