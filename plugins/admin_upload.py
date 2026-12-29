@@ -217,11 +217,32 @@ async def collect_admin_media(bot, message):
         "storage_saved": bool(saved or status == 0),
     }
     await batches.update_one({"_id": message.from_user.id}, {"$push": {"files": item}})
-    total = len(batch.get("files", [])) + 1
-    await message.reply_text(
+    updated_batch = await batches.find_one({"_id": message.from_user.id}) or {}
+    total = len(updated_batch.get("files", []))
+    progress_text = (
         f"Saved to Telegram storage. Batch files: {total}.\n"
         "Send the next quality version, or /finish when ready."
     )
+    progress_message_id = updated_batch.get("progress_message_id")
+    if progress_message_id:
+        try:
+            await bot.edit_message_text(
+                chat_id=message.chat.id,
+                message_id=progress_message_id,
+                text=progress_text,
+            )
+        except Exception:
+            progress = await message.reply_text(progress_text)
+            await batches.update_one(
+                {"_id": message.from_user.id},
+                {"$set": {"progress_message_id": progress.id}},
+            )
+    else:
+        progress = await message.reply_text(progress_text)
+        await batches.update_one(
+            {"_id": message.from_user.id},
+            {"$set": {"progress_message_id": progress.id}},
+        )
 
 
 @Client.on_callback_query(filters.regex(r"^ku\|"))
@@ -275,8 +296,13 @@ async def admin_upload_review_callback(bot, query):
     if channel is None:
         return await query.answer("Set MAIN_BROADCAST_CHANNEL in Koyeb before approving uploads.", show_alert=True)
     try:
+        # Resolve public usernames to a concrete Telegram peer ID first.
+        # Pyrogram can raise PEER_ID_INVALID when a username is passed directly
+        # to get_chat_member/copy_message before the peer is cached.
+        resolved_channel = await bot.get_chat(channel)
+        channel_id = resolved_channel.id
         me = await bot.get_me()
-        member = await bot.get_chat_member(channel, me.id)
+        member = await bot.get_chat_member(channel_id, me.id)
         status = str(member.status).lower()
         if status.endswith(("left", "banned")):
             return await query.answer("Bot is not a member of MAIN_BROADCAST_CHANNEL.", show_alert=True)
@@ -344,7 +370,7 @@ async def admin_upload_review_callback(bot, query):
     keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("Get Files", url=bot_link)]])
     try:
         await bot.copy_message(
-            chat_id=channel,
+            chat_id=channel_id,
             from_chat_id=item["stored_chat_id"],
             message_id=item["stored_message_id"],
             caption=caption,
@@ -363,7 +389,7 @@ async def admin_upload_review_callback(bot, query):
 
     await catalogue_collection.update_one(
         {"file_id": item["file_id"]},
-        {"$set": {"broadcasted_at": datetime.now(timezone.utc), "broadcast_channel": str(channel)}},
+        {"$set": {"broadcasted_at": datetime.now(timezone.utc), "broadcast_channel": str(channel_id)}},
     )
     files[index]["review_status"] = "accepted"
     await batches.update_one({"_id": admin_id}, {"$set": {"files": files}})
