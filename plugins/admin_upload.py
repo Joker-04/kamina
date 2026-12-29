@@ -321,21 +321,26 @@ async def admin_upload_review_callback(bot, query):
     if channel is None:
         return await query.answer("Set MAIN_BROADCAST_CHANNEL in Koyeb before approving uploads.", show_alert=True)
     try:
-        # Resolve public usernames to a concrete Telegram peer ID first.
-        # Pyrogram can raise PEER_ID_INVALID when a username is passed directly
-        # to get_chat_member/copy_message before the peer is cached.
+        # Resolve the destination by its configured username/ID on every
+        # approval. Do not pre-judge channel posting rights from a possibly
+        # incomplete ChatMember convenience field: Telegram's copy_message
+        # response is the authoritative permission check.
         resolved_channel = await bot.get_chat(channel)
-        channel_id = resolved_channel.id
-        me = await bot.get_me()
-        member = await bot.get_chat_member(channel_id, me.id)
-        status = str(member.status).lower()
-        if status.endswith(("left", "banned")):
-            return await query.answer("Bot is not a member of MAIN_BROADCAST_CHANNEL.", show_alert=True)
-        if status.endswith("administrator") and not getattr(member, "can_post_messages", False):
-            return await query.answer("Bot is admin but does not have the Post Messages permission in the main channel.", show_alert=True)
+        channel_id = int(resolved_channel.id)
+        if getattr(resolved_channel, "type", None) is None:
+            raise RuntimeError("Telegram did not return a valid destination channel.")
+        logger.info(
+            "Broadcast destination resolved: id=%s username=%s title=%s",
+            channel_id,
+            getattr(resolved_channel, "username", None),
+            getattr(resolved_channel, "title", None),
+        )
     except Exception as exc:
-        logger.exception("Broadcast channel access check failed")
-        return await query.answer(f"Cannot access broadcast channel: {str(exc)[:150]}", show_alert=True)
+        logger.exception("Could not resolve MAIN_BROADCAST_CHANNEL=%r", channel)
+        return await query.answer(
+            f"Cannot resolve MAIN_BROADCAST_CHANNEL ({channel}): {str(exc)[:120]}",
+            show_alert=True,
+        )
 
     candidate = candidates[candidate_index]
     grouping = extract_catalogue_info(item.get("file_name"), item.get("title"))
@@ -394,9 +399,20 @@ async def admin_upload_review_callback(bot, query):
     )
     keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("Get Files", url=bot_link)]])
     try:
+        # Resolve the storage source as well as the public destination. A
+        # PEER_ID_INVALID can originate from either side of copy_message.
+        stored_chat = await bot.get_chat(int(item["stored_chat_id"]))
+        stored_chat_id = int(stored_chat.id)
+        logger.info(
+            "Broadcast copy peers: source_id=%s source_title=%s destination_id=%s message_id=%s",
+            stored_chat_id,
+            getattr(stored_chat, "title", None),
+            channel_id,
+            item["stored_message_id"],
+        )
         await bot.copy_message(
             chat_id=channel_id,
-            from_chat_id=item["stored_chat_id"],
+            from_chat_id=stored_chat_id,
             message_id=item["stored_message_id"],
             caption=caption,
             reply_markup=keyboard,
