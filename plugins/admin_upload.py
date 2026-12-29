@@ -277,8 +277,11 @@ async def admin_upload_review_callback(bot, query):
     try:
         me = await bot.get_me()
         member = await bot.get_chat_member(channel, me.id)
-        if str(member.status).lower().endswith(("left", "banned")):
+        status = str(member.status).lower()
+        if status.endswith(("left", "banned")):
             return await query.answer("Bot is not a member of MAIN_BROADCAST_CHANNEL.", show_alert=True)
+        if status.endswith("administrator") and not getattr(member, "can_post_messages", False):
+            return await query.answer("Bot is admin but does not have the Post Messages permission in the main channel.", show_alert=True)
     except Exception as exc:
         logger.exception("Broadcast channel access check failed")
         return await query.answer(f"Cannot access broadcast channel: {str(exc)[:150]}", show_alert=True)
@@ -290,8 +293,8 @@ async def admin_upload_review_callback(bot, query):
         title = grouping.get("group_title") or title
 
     duplicate = await catalogue_collection.find_one({"file_id": item["file_id"]})
-    if duplicate:
-        return await query.answer("This exact Telegram file is already in the website catalogue.", show_alert=True)
+    if duplicate and duplicate.get("broadcasted_at"):
+        return await query.answer("This file is already published to the main channel.", show_alert=True)
 
     existing = await catalogue_collection.find_one({
         "catalogue_group_key": grouping["catalogue_group_key"],
@@ -347,14 +350,25 @@ async def admin_upload_review_callback(bot, query):
             caption=caption,
             reply_markup=keyboard,
         )
-    except Exception:
+    except Exception as exc:
         logger.exception("Catalogue saved but broadcast failed")
-        await query.message.reply_text("Website entry was saved, but forwarding to the main channel failed. Check the bot's posting permission.")
+        await query.answer("Broadcast failed. The item was NOT marked complete; fix the error and tap Done & Broadcast to retry.", show_alert=True)
+        await query.message.reply_text(
+            "Website entry is saved, but Telegram did not publish it.\n"
+            f"Telegram error: <code>{str(exc)[:700]}</code>\n\n"
+            "Fix the channel ID/permissions and tap Done & Broadcast again. "
+            "This file will not be added to the catalogue a second time."
+        )
+        return
 
+    await catalogue_collection.update_one(
+        {"file_id": item["file_id"]},
+        {"$set": {"broadcasted_at": datetime.now(timezone.utc), "broadcast_channel": str(channel)}},
+    )
     files[index]["review_status"] = "accepted"
     await batches.update_one({"_id": admin_id}, {"$set": {"files": files}})
     await query.message.delete()
-    await query.answer("Accepted and saved.")
+    await query.answer("Accepted, saved, and published to the main channel.")
     await _show_candidate(bot, admin_id, await batches.find_one({"_id": admin_id}), index + 1, 0)
 
 
