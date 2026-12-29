@@ -243,17 +243,36 @@ async def collect_admin_media(bot, message):
     if not original_media:
         return await message.reply_text("Supported files: video, document, and audio.")
     try:
+        # Resolve the configured storage destination before attempting the
+        # copy. This primes Pyrogram's peer cache and gives a clear error if
+        # FILE_STORE_CHANNEL is stale, mistyped, or inaccessible to this bot.
+        configured_store_id = FILE_STORE_CHANNEL[0]
+        storage_chat = await bot.get_chat(configured_store_id)
+        storage_chat_id = int(storage_chat.id)
+        logger.info(
+            "Storage destination resolved: configured_id=%s resolved_id=%s title=%s type=%s",
+            configured_store_id,
+            storage_chat_id,
+            getattr(storage_chat, "title", None),
+            getattr(storage_chat, "type", None),
+        )
         stored = await _copy_to_storage_with_floodwait(
             bot,
-            chat_id=FILE_STORE_CHANNEL[0],
+            chat_id=storage_chat_id,
             from_chat_id=message.chat.id,
             message_id=message.id,
         )
     except Exception as exc:
-        logger.exception("Could not copy admin upload into Telegram storage channel")
+        logger.exception(
+            "Could not resolve/copy to FILE_STORE_CHANNEL=%s; check the exact channel ID "
+            "and this bot's membership/admin access",
+            FILE_STORE_CHANNEL[0] if FILE_STORE_CHANNEL else None,
+        )
         return await message.reply_text(
-            "Storage failed. Check that the bot is an administrator in FILE_STORE_CHANNEL "
-            f"and that the channel ID is correct.\n\nTelegram error: {exc}"
+            "Storage failed while resolving or writing to FILE_STORE_CHANNEL. "
+            "Confirm this is the exact Telegram storage channel ID and that this bot "
+            "can access that channel.\n\n"
+            f"Telegram error: {exc}"
         )
     stored_kind, media = _file_from_message(stored)
     if not media:
@@ -274,7 +293,7 @@ async def collect_admin_media(bot, message):
         return await message.reply_text(f"File is in the storage channel, but database indexing failed: {exc}")
     item = {
         "stored_message_id": stored.id,
-        "stored_chat_id": FILE_STORE_CHANNEL[0],
+        "stored_chat_id": storage_chat_id,
         "file_id": canonical_id,
         "file_name": file_name,
         "file_size": int(getattr(media, "file_size", 0) or 0),
